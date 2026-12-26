@@ -20,7 +20,7 @@ function esc(str) {
     .replace(/"/g, '&quot;');
 }
 
-function applyWidgetFilter(rows, widget, crossFilters = {}) {
+function applyWidgetFilter(rows, widget, crossFilters = {}, dataset) {
   let out = rows;
   if (widget.filterCol && widget.filterVal) {
     const col = widget.filterCol;
@@ -47,7 +47,14 @@ function applyWidgetFilter(rows, widget, crossFilters = {}) {
     if (cf.datasetId && widget.datasetId && cf.datasetId !== widget.datasetId) continue;
     if (!cf.col || !cf.values?.length) continue;
     const allowed = new Set(cf.values.map(v => String(v).trim().toLowerCase()));
-    out = out.filter(r => allowed.has((String(r[cf.col] ?? '').trim() || '(Blank)').toLowerCase()));
+    const dateColumn = ['date', 'datetime'].includes(dataset?.profile?.columns[cf.col]?.type);
+    out = out.filter(r => {
+      const raw = (String(r[cf.col] ?? '').trim() || '(Blank)').toLowerCase();
+      if (allowed.has(raw)) return true;
+      const date = dateColumn ? toDate(r[cf.col]) : null;
+      const month = date ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}` : '';
+      return Boolean(month && allowed.has(month));
+    });
   }
   return out;
 }
@@ -111,7 +118,7 @@ export function renderWidgetContent(widget, dataset, options = {}) {
     return renderSlicerHtml(dataset.rows, widget, crossFilters[widget.id]?.values || []);
   }
 
-  const rows = applyWidgetFilter(dataset.rows, widget, crossFilters);
+  const rows = applyWidgetFilter(dataset.rows, widget, crossFilters, dataset);
   if (!rows.length) {
     return '<div class="muted-empty">No rows match the active filters.</div>';
   }

@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PulseBI Studio — Universal Input & Report Maker</title>
+  <meta name="description" content="Prepare datasets, build visual reports, and export your work locally with PulseBI Studio.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f2c811'/%3E%3Cpath d='M7 23v-7h4v7zm7 0V11h4v12zm7 0V6h4v17z' fill='%231f2430'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
-  <!-- Optional SheetJS CDN for Excel (.xlsx / .xls) parsing; CSV/TSV/JSON work 100% offline -->
-  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
 </head>
 <body data-theme="light">
   <div class="app-shell">
@@ -43,7 +43,7 @@
               <span>Samples ▾</span>
             </button>
             <div id="samplesMenu" class="dropdown-menu hidden">
-              <button data-sample="retail">Retail Sales (120 rows)</button>
+              <button data-sample="retail">Retail Sales (122 rows)</button>
               <button data-sample="hr">HR Workforce (60 rows)</button>
               <button data-sample="web">Web Traffic & Funnel (90 rows)</button>
             </div>
@@ -53,6 +53,7 @@
 
       <div class="topbar-right">
         <span id="projectBadge" class="project-badge">No dataset loaded</span>
+        <button id="btnTogglePane" class="btn btn-ghost-dark btn-sm pane-toggle" aria-controls="rightPane" aria-expanded="false">Fields & visuals</button>
         <button id="btnLoadProject" class="btn btn-ghost-dark btn-sm" title="Load saved .pulsebi.json project">Load</button>
         <button id="btnSaveProject" class="btn btn-ghost-dark btn-sm" title="Save full project (.pulsebi.json)" disabled>Save</button>
         <button id="btnExportJson" class="btn btn-ghost-dark btn-sm" title="Export processed data as CSV" disabled>
@@ -69,7 +70,7 @@
     <div class="workspace">
       <!-- Left Navigation Rail -->
       <nav class="left-rail" aria-label="Workspace views">
-        <button class="rail-btn" data-view="report" title="Report View (Auto-preview & future drag/drop canvas)">
+        <button class="rail-btn" data-view="report" title="Report View — build, move, and resize visuals">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
           <span>Report</span>
         </button>
@@ -114,6 +115,7 @@
               <span class="pill">Excel (.xlsx)</span>
               <span class="pill">REST URL</span>
             </div>
+            <p class="field-hint">Files are processed in your browser. Use Save to download your project before closing this tab.</p>
           </div>
         </section>
 
@@ -130,7 +132,7 @@
               </label>
               <div class="search-box">
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input id="dataSearchInput" type="search" placeholder="Search rows...">
+                <input id="dataSearchInput" type="search" placeholder="Search all rows..." aria-label="Search all dataset rows">
               </div>
               <button id="btnRedetect" class="btn btn-secondary btn-sm" title="Re-run automatic column type detection">Re-detect</button>
               <button id="btnOpenReportQuick" class="btn btn-accent btn-sm">Preview Report →</button>
@@ -141,8 +143,8 @@
           <div id="insightsStrip" class="insights-strip"></div>
 
           <!-- Data Grid -->
-          <div class="table-wrap">
-            <table id="dataGrid" class="data-grid">
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Dataset rows, scroll to see more">
+            <table id="dataGrid" class="data-grid" aria-label="Dataset preview">
               <thead id="dataGridHead"></thead>
               <tbody id="dataGridBody"></tbody>
             </table>
@@ -151,6 +153,9 @@
           <!-- Pagination Footer -->
           <div class="table-footer">
             <span id="tableRowStatus">0 rows</span>
+            <label class="inline-control">Rows per page
+              <select id="pageSizeSelect" class="select-sm"><option>25</option><option selected>50</option><option>100</option></select>
+            </label>
             <div class="pagination">
               <button id="btnPrevPage" class="btn btn-secondary btn-sm">Prev</button>
               <span id="pageIndicator" class="page-indicator">Page 1 / 1</span>
@@ -204,16 +209,24 @@
           </div>
           <div class="transform-layout">
             <div class="transform-preview">
-              <div class="table-wrap">
-                <table id="transformGrid" class="data-grid">
+              <div class="table-wrap" tabindex="0" role="region" aria-label="Query result rows, scroll to see more">
+                <table id="transformGrid" class="data-grid" aria-label="Query result preview">
                   <thead id="transformGridHead"></thead>
                   <tbody id="transformGridBody"></tbody>
                 </table>
               </div>
               <div class="table-footer">
-                <span id="transformStatus">Showing first 100 transformed rows</span>
-                <span id="transformDelta" class="hint-text"></span>
+                <span id="transformStatus">0 rows</span>
+                <label class="inline-control">Rows per page
+                  <select id="transformPageSizeSelect" class="select-sm"><option>25</option><option selected>50</option><option>100</option></select>
+                </label>
+                <div class="pagination">
+                  <button id="btnTransformPrevPage" class="btn btn-secondary btn-sm">Prev</button>
+                  <span id="transformPageIndicator" class="page-indicator">Page 1 / 1</span>
+                  <button id="btnTransformNextPage" class="btn btn-secondary btn-sm">Next</button>
+                </div>
               </div>
+              <div id="transformDelta" class="query-source hint-text"></div>
             </div>
             <aside class="steps-pane">
               <div class="pane-header">
@@ -294,6 +307,7 @@
 
       <!-- Right Inspector Pane (Fields & Column Profile) -->
       <aside class="right-pane" id="rightPane">
+        <button id="btnClosePane" class="btn btn-secondary btn-sm pane-close">Close fields & visuals</button>
         <div class="pane-section">
           <div class="pane-header">
             <span>Datasets</span>
@@ -337,7 +351,7 @@
     <!-- Bottom Status Bar -->
     <footer class="statusbar">
       <div class="status-left">
-        <span id="statusMessage">Ready — drop a CSV, TSV, JSON, or Excel file anywhere.</span>
+        <span id="statusMessage" role="status" aria-live="polite">Ready — drop a CSV, TSV, JSON, or Excel file anywhere.</span>
       </div>
       <div class="status-right">
         <span id="statusSheetInfo"></span>
@@ -364,7 +378,7 @@
     <div class="modal-card">
       <div class="modal-header">
         <h3 id="pasteModalTitle">Paste Data</h3>
-        <button class="icon-btn modal-close" data-close="pasteModal">✕</button>
+        <button class="icon-btn modal-close" data-close="pasteModal" aria-label="Close paste dialog">✕</button>
       </div>
       <div class="modal-body">
         <label class="field-label">Dataset Name
@@ -387,7 +401,7 @@
     <div class="modal-card">
       <div class="modal-header">
         <h3 id="urlModalTitle">Import From URL</h3>
-        <button class="icon-btn modal-close" data-close="urlModal">✕</button>
+        <button class="icon-btn modal-close" data-close="urlModal" aria-label="Close URL dialog">✕</button>
       </div>
       <div class="modal-body">
         <label class="field-label">Dataset Name (optional)
@@ -411,7 +425,7 @@
     <div class="modal-card">
       <div class="modal-header">
         <h3 id="sheetModalTitle">Select Excel Sheets to Import</h3>
-        <button class="icon-btn modal-close" data-close="sheetModal">✕</button>
+        <button class="icon-btn modal-close" data-close="sheetModal" aria-label="Close sheet dialog">✕</button>
       </div>
       <div class="modal-body">
         <p class="field-hint">This workbook contains multiple sheets. Choose one or more to load as tables:</p>
@@ -429,7 +443,7 @@
     <div class="modal-card modal-card-wide">
       <div class="modal-header">
         <h3 id="transformModalTitle">Transform</h3>
-        <button class="icon-btn modal-close" data-close="transformModal">✕</button>
+        <button class="icon-btn modal-close" data-close="transformModal" aria-label="Close transform dialog">✕</button>
       </div>
       <div class="modal-body" id="transformModalBody"></div>
       <div class="modal-footer">

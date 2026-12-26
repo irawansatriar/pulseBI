@@ -2,6 +2,7 @@
 
 import { compileFormula } from './transforms.js';
 import { addStep, getActiveDataset, state } from './store.js';
+import { openModal, closeModal } from './modals.js';
 
 const $ = id => document.getElementById(id);
 
@@ -28,7 +29,7 @@ export function initTransformModal() {
       const step = activeApplyFn();
       if (!step) return;
       addStep(step);
-      $('transformModal').classList.add('hidden');
+      closeModal('transformModal');
       activeApplyFn = null;
       return step;
     } catch (err) {
@@ -44,7 +45,7 @@ function showModal(title, bodyHtml, onApply, applyLabel = 'Apply Step') {
   $('transformModalError').classList.add('hidden');
   $('btnTransformApply').textContent = applyLabel;
   activeApplyFn = onApply;
-  $('transformModal').classList.remove('hidden');
+  openModal('transformModal');
 }
 
 export function openFilterModal(onDone) {

@@ -146,7 +146,7 @@ export function parseDelimited(text, delimiter) {
   return rows;
 }
 
-function flattenObject(obj, prefix = '', out = {}) {
+function flattenObject(obj, prefix = '', out = Object.create(null)) {
   for (const [key, val] of Object.entries(obj || {})) {
     const nextKey = prefix ? `${prefix}.${key}` : key;
     if (val !== null && typeof val === 'object' && !Array.isArray(val) && !(val instanceof Date)) {
@@ -235,21 +235,21 @@ export function matrixToTable(matrix, headerRowIdx = null) {
   );
 
   // Deduplicate & fill blank headers
-  const used = new Map();
+  const used = new Set();
   const columns = [];
   for (let i = 0; i < colCount; i++) {
     let name = String(rawHeaders[i] ?? '').trim() || `Column ${i + 1}`;
-    const key = name.toLowerCase();
-    const seen = used.get(key) || 0;
-    used.set(key, seen + 1);
-    if (seen > 0) name = `${name} (${seen + 1})`;
+    const original = name;
+    let suffix = 2;
+    while (used.has(name.toLowerCase())) name = `${original} (${suffix++})`;
+    used.add(name.toLowerCase());
     columns.push(name);
   }
 
   const rows = dataRows
     .filter(r => r.some(c => String(c ?? '').trim() !== ''))
     .map(r => {
-      const obj = {};
+      const obj = Object.create(null);
       for (let i = 0; i < columns.length; i++) {
         obj[columns[i]] = r[i] !== undefined ? r[i] : '';
       }
@@ -344,7 +344,7 @@ export function isDateType(type) {
 
 export function profileDataset(columns, rows, typeOverrides = {}) {
   const rowCount = rows.length;
-  const profiles = {};
+  const profiles = Object.create(null);
   let totalValid = 0;
   let totalCells = rowCount * columns.length;
 
@@ -565,15 +565,16 @@ export function parseTextInput(rawText, name = 'Dataset', fileExt = '') {
 }
 
 export async function parseExcelFile(file) {
-  if (!window.XLSX) {
-    throw new Error('Excel parser (SheetJS) is not available offline. Save as CSV/TSV/JSON or connect to the internet.');
+  const XLSX = await import('xlsx');
+  if (/\.xls$/i.test(file.name)) {
+    XLSX.set_cptable(await import('xlsx/dist/cpexcel.full.mjs'));
   }
   const buffer = await file.arrayBuffer();
-  const workbook = window.XLSX.read(buffer, { type: 'array', cellDates: true });
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
   const baseName = file.name.replace(/\.[^.]+$/, '');
   const sheets = workbook.SheetNames.map(sheetName => {
     const ws = workbook.Sheets[sheetName];
-    const matrix = window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+    const matrix = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
     return {
       sheetName,
       name: workbook.SheetNames.length > 1 ? `${baseName} — ${sheetName}` : baseName,
@@ -582,7 +583,9 @@ export async function parseExcelFile(file) {
       matrix,
     };
   });
-  return sheets;
+  const nonEmptySheets = sheets.filter(sheet => sheet.matrix.some(row => row.some(cell => String(cell ?? '').trim())));
+  if (!nonEmptySheets.length) throw new Error('This workbook has no non-empty worksheets.');
+  return nonEmptySheets;
 }
 
 export function formatTypeShort(type) {

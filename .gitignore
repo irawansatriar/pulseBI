@@ -1,0 +1,11 @@
+node_modules/
+dist/
+test-results/
+playwright-report/
+.DS_Store
+__pycache__/
+*.pyc
+*.pulsebi.json
+.env
+.env.*
+!.env.example

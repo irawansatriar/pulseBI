@@ -1,6 +1,7 @@
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-import os
+import argparse
+from pathlib import Path
 
 
 class NoCacheHandler(SimpleHTTPRequestHandler):
@@ -11,8 +12,22 @@ class NoCacheHandler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    root = os.path.dirname(os.path.abspath(__file__))
-    handler = partial(NoCacheHandler, directory=root)
-    server = ThreadingHTTPServer(("127.0.0.1", 8080), handler)
-    print("Serving PulseBI Studio (no-cache) on http://127.0.0.1:8080/", flush=True)
-    server.serve_forever()
+    parser = argparse.ArgumentParser(description="Serve the built PulseBI Studio app locally.")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8080)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parent / "dist"
+    if not (root / "index.html").is_file():
+        parser.exit(1, "Build not found. Run 'npm ci' and 'npm run build' first.\nFor development, use 'npm run dev'.\n")
+    handler = partial(NoCacheHandler, directory=str(root))
+    try:
+        server = ThreadingHTTPServer((args.host, args.port), handler)
+    except OSError as error:
+        parser.exit(1, f"Could not start server: {error}. Try --port 8081.\n")
+    print(f"Serving PulseBI Studio on http://{args.host}:{args.port}/ (Ctrl+C to stop)", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()

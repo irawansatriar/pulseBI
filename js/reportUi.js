@@ -191,7 +191,7 @@ export function renderReportView(setStatus) {
       </div>`;
   } else {
     canvas.innerHTML = pg.widgets.map(w => {
-      const ds = state.datasets.find(d => d.id === w.datasetId) || getActiveDataset();
+      const ds = w.datasetId ? state.datasets.find(d => d.id === w.datasetId) : getActiveDataset();
       const isSelected = w.id === state.report.selectedWidgetId;
       const content = renderWidgetContent(w, ds, {
         palette: state.report.palette,
@@ -200,7 +200,7 @@ export function renderReportView(setStatus) {
       const spanStyle = `grid-column: ${w.col || 1} / span ${w.w || 6}; grid-row: ${w.row || 1} / span ${w.h || 2};`;
 
       return `
-        <article class="widget-card ${isSelected ? 'selected' : ''}" data-widget-id="${w.id}" style="${spanStyle}">
+        <article class="widget-card ${isSelected ? 'selected' : ''}" data-widget-id="${w.id}" data-focus-key="widget-${w.id}" tabindex="0" aria-label="${esc(w.title || w.type)} visual" style="${spanStyle}">
           <div class="widget-header" data-drag-handle="${w.id}">
             <div class="widget-title-wrap">
               <span class="drag-dots" title="Drag to move">⋮⋮</span>
@@ -247,11 +247,17 @@ export function renderReportView(setStatus) {
 
   // Bind widget selection, duplicate, delete, drag & resize
   canvas.querySelectorAll('.widget-card').forEach(card => {
-    card.addEventListener('mousedown', e => {
+    card.addEventListener('click', e => {
       if (e.target.closest('.widget-actions')) return;
       const wid = card.dataset.widgetId;
       if (state.report.selectedWidgetId !== wid) {
         selectWidget(wid);
+      }
+    });
+    card.addEventListener('keydown', event => {
+      if (event.target === card && (event.key === 'Enter' || event.key === ' ')) {
+        event.preventDefault();
+        selectWidget(card.dataset.widgetId);
       }
     });
   });
@@ -308,6 +314,7 @@ function renderActiveFiltersBar(setStatus) {
 }
 
 function bindDragAndResize(canvas, setStatus) {
+  if (window.matchMedia('(max-width: 600px)').matches) return;
   canvas.querySelectorAll('[data-drag-handle]').forEach(handle => {
     handle.addEventListener('mousedown', e => {
       if (e.target.closest('.widget-actions')) return;
@@ -433,7 +440,7 @@ function renderVisualBuilderPane(setStatus) {
     return;
   }
 
-  const ds = state.datasets.find(d => d.id === w.datasetId) || getActiveDataset();
+  const ds = w.datasetId ? state.datasets.find(d => d.id === w.datasetId) : getActiveDataset();
   const cols = ds?.columns || [];
   const prof = ds?.profile?.columns || {};
 

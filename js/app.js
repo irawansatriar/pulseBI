@@ -1,12 +1,13 @@
+import { createGridModel } from './grid.js';
+import { renderGrid } from './gridView.js';
+import { openModal, closeModal, initModalKeyboard } from './modals.js';
 import {
   formatCompact,
   formatTypeShort,
   formatValue,
-  isNumericType,
   matrixToTable,
   parseExcelFile,
   parseTextInput,
-  toNumber,
 } from './parser.js';
 import { getSampleDataset } from './samples.js';
 import { initReportEvents, renderReportView } from './reportUi.js';
@@ -18,7 +19,6 @@ import {
   getActiveDataset,
   loadProjectData,
   moveStep,
-  notify,
   redetectAllTypes,
   removeDataset,
   removeStep,
@@ -61,14 +61,6 @@ function esc(str) {
 
 function setStatus(msg) {
   $('statusMessage').textContent = msg;
-}
-
-function openModal(id) {
-  $(id).classList.remove('hidden');
-}
-
-function closeModal(id) {
-  $(id).classList.add('hidden');
 }
 
 // ---------- File & Input Handling ----------
@@ -151,7 +143,9 @@ async function handleUrlImport() {
   btn.disabled = true;
   btn.textContent = 'Fetching...';
   try {
-    const res = await fetch(url);
+    const endpoint = new URL(url);
+    if (!['http:', 'https:'].includes(endpoint.protocol)) throw new Error('Use an http:// or https:// URL');
+    const res = await fetch(endpoint, { signal: AbortSignal.timeout(30000) });
     if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
     const text = await res.text();
     const fallbackName = url.split('/').filter(Boolean).pop()?.split('?')[0]?.replace(/\.[^.]+$/, '') || 'URL Dataset';
@@ -194,6 +188,11 @@ function exportActiveCsv() {
 // ---------- Rendering ----------
 
 function render() {
+  const focused = document.activeElement;
+  const focusId = focused?.id;
+  const focusKey = focused?.dataset?.focusKey;
+  const selection = focused instanceof HTMLInputElement && ['text', 'search'].includes(focused.type)
+    ? [focused.selectionStart, focused.selectionEnd] : null;
   const ds = getActiveDataset();
   const hasData = Boolean(ds);
 
@@ -226,7 +225,14 @@ function render() {
   if (state.view === 'data') renderDataView(ds);
   if (state.view === 'transform') renderTransformView(ds);
   if (state.view === 'report') renderReportView(setStatus);
+  const replacement = focusId ? $(focusId) : focusKey ? [...document.querySelectorAll('[data-focus-key]')].find(element => element.dataset.focusKey === focusKey) : null;
+  if (replacement && replacement !== focused) {
+    replacement.focus({ preventScroll: true });
+    if (selection) replacement.setSelectionRange(...selection);
+  }
+  document.querySelectorAll('button[title]:not([aria-label])').forEach(button => button.setAttribute('aria-label', button.title));
 }
+
 
 function renderDatasetsList() {
   const el = $('datasetsList');
@@ -236,18 +242,18 @@ function renderDatasetsList() {
   }
   el.innerHTML = state.datasets.map(d => `
     <div class="dataset-item ${d.id === state.activeDatasetId ? 'active' : ''}" data-ds-id="${d.id}">
-      <div class="dataset-item-info">
+      <button type="button" class="dataset-item-info dataset-select" data-select-id="${d.id}" data-focus-key="dataset-${d.id}" aria-pressed="${d.id === state.activeDatasetId}">
         <div class="dataset-item-name" title="${esc(d.name)}">${esc(d.name)}</div>
         <div class="dataset-item-meta">${esc(d.format)} · ${d.rows.length.toLocaleString()}×${d.columns.length}</div>
-      </div>
+      </button>
       <button class="icon-btn ds-delete" data-del-id="${d.id}" title="Remove table">×</button>
     </div>
   `).join('');
 
-  el.querySelectorAll('.dataset-item').forEach(item => {
+  el.querySelectorAll('.dataset-select').forEach(item => {
     item.addEventListener('click', e => {
       if (e.target.closest('.ds-delete')) return;
-      selectDataset(item.dataset.dsId);
+      selectDataset(item.dataset.selectId);
     });
   });
   el.querySelectorAll('.ds-delete').forEach(btn => {
@@ -269,13 +275,13 @@ function renderFieldsList(ds) {
   el.innerHTML = ds.columns.map(col => {
     const p = ds.profile.columns[col];
     return `
-      <div class="field-item ${state.selectedColumn === col ? 'selected' : ''}" data-col="${esc(col)}">
+      <button type="button" class="field-item ${state.selectedColumn === col ? 'selected' : ''}" data-col="${esc(col)}" data-focus-key="field-${esc(col)}" aria-pressed="${state.selectedColumn === col}">
         <div class="field-item-left">
           <span class="type-tag type-${p.type}">${formatTypeShort(p.type)}</span>
           <span class="field-item-name" title="${esc(col)}">${esc(col)}</span>
         </div>
         ${p.nullCount > 0 ? `<span class="field-null-flag" title="${p.nullCount} missing">${p.nullCount}∅</span>` : ''}
-      </div>
+      </button>
     `;
   }).join('');
 
@@ -363,28 +369,6 @@ function renderColumnInspector(ds) {
   renameInput.addEventListener('keydown', e => { if (e.key === 'Enter') renameInput.blur(); });
 }
 
-function getFilteredSortedRows(ds) {
-  let rows = ds.rows;
-  const q = state.searchQuery.trim().toLowerCase();
-  if (q) {
-    rows = rows.filter(r => ds.columns.some(c => String(r[c] ?? '').toLowerCase().includes(q)));
-  }
-  if (state.sortCol && ds.columns.includes(state.sortCol)) {
-    const col = state.sortCol;
-    const isNum = isNumericType(ds.profile.columns[col].type);
-    const dir = state.sortDir === 'asc' ? 1 : -1;
-    rows = [...rows].sort((a, b) => {
-      if (isNum) {
-        const na = toNumber(a[col]) ?? -Infinity;
-        const nb = toNumber(b[col]) ?? -Infinity;
-        return (na - nb) * dir;
-      }
-      return String(a[col] ?? '').localeCompare(String(b[col] ?? '')) * dir;
-    });
-  }
-  return rows;
-}
-
 function renderDataView(ds) {
   const { profile } = ds;
   const qualityClass = profile.qualityScore >= 95 ? 'badge-good' : 'badge-warn';
@@ -399,7 +383,7 @@ function renderDataView(ds) {
   // Header row override selector
   const hrSelect = $('headerRowSelect');
   if (ds.matrix && ds.matrix.length > 0) {
-    const maxOpts = Math.min(ds.matrix.length, 8);
+    const maxOpts = Math.min(ds.matrix.length, Math.max(10, ds.headerRowIdx + 1));
     hrSelect.disabled = false;
     hrSelect.innerHTML = Array.from({ length: maxOpts }, (_, i) => `<option value="${i}" ${i === ds.headerRowIdx ? 'selected' : ''}>Row ${i + 1}</option>`).join('');
   } else {
@@ -424,99 +408,39 @@ function renderDataView(ds) {
     strip.innerHTML = '<span class="hint-text">Load numeric or category columns to get auto-suggested visuals.</span>';
   }
 
-  // Rows + Pagination
-  const filtered = getFilteredSortedRows(ds);
-  const totalPages = Math.max(1, Math.ceil(filtered.length / state.pageSize));
-  if (state.page > totalPages) state.page = totalPages;
-  const start = (state.page - 1) * state.pageSize;
-  const slice = filtered.slice(start, start + state.pageSize);
-
-  $('dataGridHead').innerHTML = `<tr>
-    <th>#</th>
-    ${ds.columns.map(col => {
-      const p = profile.columns[col];
-      const validPct = p.count ? (p.validCount / p.count) * 100 : 100;
-      const nullPct = 100 - validPct;
-      const isSort = state.sortCol === col;
-      const arrow = isSort ? (state.sortDir === 'asc' ? '▲' : '▼') : '';
-      return `
-        <th class="${state.selectedColumn === col ? 'selected-col' : ''}" data-col="${esc(col)}" title="Click to inspect; double-click to sort">
-          <div class="th-inner">
-            <div class="th-top">
-              <div class="th-name-wrap">
-                <span class="type-tag type-${p.type}">${formatTypeShort(p.type)}</span>
-                <span class="th-title">${esc(col)}</span>
-              </div>
-              <span class="sort-indicator">${arrow}</span>
-            </div>
-            <div class="quality-bar">
-              <div class="q-valid" style="width:${validPct.toFixed(1)}%"></div>
-              <div class="q-null" style="width:${nullPct.toFixed(1)}%"></div>
-            </div>
-            <div class="th-stats">
-              <span>${p.uniqueCount} distinct</span>
-              <span>${p.nullCount ? `${p.nullCount} null` : 'clean'}</span>
-            </div>
-          </div>
-        </th>`;
-    }).join('')}
-  </tr>`;
-
-  $('dataGridBody').innerHTML = slice.map((r, i) => `
-    <tr>
-      <td class="row-num">${start + i + 1}</td>
-      ${ds.columns.map(col => {
-        const p = profile.columns[col];
-        const raw = r[col];
-        const isEmpty = raw === null || raw === undefined || String(raw).trim() === '';
-        const isNum = isNumericType(p.type);
-        const selClass = state.selectedColumn === col ? 'selected-col' : '';
-        if (isEmpty) return `<td class="null-cell ${selClass}">null</td>`;
-        const display = formatValue(raw, p.type);
-        return `<td class="${isNum ? 'num-cell' : ''} ${selClass}" title="${esc(display)}">${esc(display)}</td>`;
-      }).join('')}
-    </tr>
-  `).join('');
-
-  $('dataGridHead').querySelectorAll('th[data-col]').forEach(th => {
-    th.addEventListener('click', () => {
-      const col = th.dataset.col;
-      if (state.selectedColumn === col) {
-        state.sortCol = col;
-        state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
-      } else {
-        state.selectedColumn = col;
-      }
-      render();
-    });
+  const model = createGridModel(ds, {
+    query: state.searchQuery, sortCol: state.sortCol, sortDir: state.sortDir,
+    page: state.page, pageSize: state.pageSize,
   });
-
-  $('tableRowStatus').textContent = `Showing ${filtered.length ? start + 1 : 0}–${Math.min(start + state.pageSize, filtered.length)} of ${filtered.length.toLocaleString()} rows`;
-  $('pageIndicator').textContent = `Page ${state.page} / ${totalPages}`;
-  $('btnPrevPage').disabled = state.page <= 1;
-  $('btnNextPage').disabled = state.page >= totalPages;
+  state.page = model.page;
+  $('dataSearchInput').value = state.searchQuery;
+  $('pageSizeSelect').value = String(state.pageSize);
+  renderGrid(ds, 'data', model, {
+    selectedColumn: state.selectedColumn,
+    sortCol: state.sortCol, sortDir: state.sortDir, query: state.searchQuery,
+    onInspect: column => { state.selectedColumn = column; render(); },
+    onSort: column => {
+      state.sortDir = state.sortCol === column && state.sortDir === 'asc' ? 'desc' : 'asc';
+      state.sortCol = column;
+      state.page = 1;
+      render();
+    },
+  });
+  $('tableRowStatus').textContent = `Showing ${model.count ? model.start + 1 : 0}–${model.start + model.rows.length} of ${model.count.toLocaleString()} rows${state.searchQuery ? ` (${ds.rows.length.toLocaleString()} total)` : ''}`;
+  $('pageIndicator').textContent = `Page ${model.page} / ${model.pageCount}`;
+  $('btnPrevPage').disabled = model.page <= 1;
+  $('btnNextPage').disabled = model.page >= model.pageCount;
 }
 
 function renderTransformView(ds) {
-  const rows = ds.rows.slice(0, 100);
-  $('transformGridHead').innerHTML = `<tr><th>#</th>${ds.columns.map(c => {
-    const p = ds.profile.columns[c];
-    return `<th style="padding:8px 9px;"><span class="type-tag type-${p.type}">${formatTypeShort(p.type)}</span> ${esc(c)}</th>`;
-  }).join('')}</tr>`;
-  $('transformGridBody').innerHTML = rows.map((r, i) => `
-    <tr>
-      <td class="row-num">${i + 1}</td>
-      ${ds.columns.map(c => {
-        const p = ds.profile.columns[c];
-        const raw = r[c];
-        const isEmpty = raw === null || raw === undefined || String(raw).trim() === '';
-        if (isEmpty) return '<td class="null-cell">null</td>';
-        return `<td class="${isNumericType(p.type) ? 'num-cell' : ''}" title="${esc(raw)}">${esc(formatValue(raw, p.type))}</td>`;
-      }).join('')}
-    </tr>
-  `).join('');
-
-  $('transformStatus').textContent = `Showing ${rows.length} of ${ds.rows.length.toLocaleString()} rows × ${ds.columns.length} cols`;
+  const model = createGridModel(ds, { page: state.transformPage, pageSize: state.transformPageSize });
+  state.transformPage = model.page;
+  renderGrid(ds, 'transform', model);
+  $('transformPageSizeSelect').value = String(state.transformPageSize);
+  $('transformStatus').textContent = `Showing ${model.count ? model.start + 1 : 0}–${model.start + model.rows.length} of ${model.count.toLocaleString()} rows`;
+  $('transformPageIndicator').textContent = `Page ${model.page} / ${model.pageCount}`;
+  $('btnTransformPrevPage').disabled = model.page <= 1;
+  $('btnTransformNextPage').disabled = model.page >= model.pageCount;
   const rowDiff = ds.rows.length - ds.baseRows.length;
   const colDiff = ds.columns.length - ds.baseColumns.length;
   $('transformDelta').textContent = `Source: ${ds.baseRows.length.toLocaleString()}×${ds.baseColumns.length} (${rowDiff >= 0 ? '+' : ''}${rowDiff} rows, ${colDiff >= 0 ? '+' : ''}${colDiff} cols)`;
@@ -548,7 +472,10 @@ function renderTransformView(ds) {
   list.innerHTML = sourceItem + stepItems;
 
   list.querySelectorAll('.step-toggle').forEach(cb => {
-    cb.addEventListener('change', () => toggleStep(cb.dataset.stepId));
+    cb.addEventListener('change', () => {
+      try { toggleStep(cb.dataset.stepId); }
+      catch (error) { setStatus(error.message); render(); }
+    });
   });
   list.querySelectorAll('.step-up').forEach(btn => {
     btn.addEventListener('click', () => moveStep(btn.dataset.stepId, -1));
@@ -565,6 +492,7 @@ function renderTransformView(ds) {
 
 function bindEvents() {
   subscribe(render);
+  initModalKeyboard();
 
   const openPicker = () => $('fileInput').click();
   $('btnUpload').addEventListener('click', openPicker);
@@ -600,7 +528,7 @@ function bindEvents() {
     btn.addEventListener('click', () => closeModal(btn.dataset.close));
   });
   document.querySelectorAll('.modal').forEach(modal => {
-    modal.addEventListener('click', e => { if (e.target === modal) modal.classList.add('hidden'); });
+    modal.addEventListener('click', e => { if (e.target === modal) closeModal(modal.id); });
   });
 
   // Samples dropdown
@@ -645,6 +573,15 @@ function bindEvents() {
   });
   $('btnPrevPage').addEventListener('click', () => { if (state.page > 1) { state.page--; render(); } });
   $('btnNextPage').addEventListener('click', () => { state.page++; render(); });
+
+  $('pageSizeSelect').addEventListener('change', event => {
+    state.pageSize = Number(event.target.value); state.page = 1; render();
+  });
+  $('transformPageSizeSelect').addEventListener('change', event => {
+    state.transformPageSize = Number(event.target.value); state.transformPage = 1; render();
+  });
+  $('btnTransformPrevPage').addEventListener('click', () => { state.transformPage--; render(); });
+  $('btnTransformNextPage').addEventListener('click', () => { state.transformPage++; render(); });
 
   // Transform pipeline controls (Milestone 2)
   initTransformModal();
@@ -697,11 +634,26 @@ function bindEvents() {
   $('btnThemeToggle').addEventListener('click', () => {
     const next = document.body.dataset.theme === 'dark' ? 'light' : 'dark';
     document.body.dataset.theme = next;
+    try { localStorage.setItem('pulsebi-theme', next); } catch { /* Storage can be unavailable in private browsing. */ }
+  });
+
+  $('btnTogglePane').addEventListener('click', () => {
+    const visible = document.body.classList.toggle('pane-open');
+    $('btnTogglePane').setAttribute('aria-expanded', String(visible));
+  });
+  $('btnClosePane').addEventListener('click', () => {
+    document.body.classList.remove('pane-open');
+    $('btnTogglePane').setAttribute('aria-expanded', 'false');
+    $('btnTogglePane').focus();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !document.querySelector('.modal:not(.hidden)') && document.body.classList.contains('pane-open')) $('btnClosePane').click();
   });
 
   // Global drag-and-drop
   let dragDepth = 0;
   window.addEventListener('dragenter', e => {
+    if (!e.dataTransfer?.types.includes('Files')) return;
     e.preventDefault();
     dragDepth++;
     $('dragOverlay').classList.remove('hidden');
@@ -737,4 +689,8 @@ function bindEvents() {
   render();
 }
 
+try {
+  const theme = localStorage.getItem('pulsebi-theme');
+  if (['light', 'dark'].includes(theme)) document.body.dataset.theme = theme;
+} catch { /* Theme persistence is optional. */ }
 bindEvents();

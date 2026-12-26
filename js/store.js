@@ -2,6 +2,7 @@
 
 import { isDateType, isNumericType, matrixToTable, profileDataset } from './parser.js';
 import { executeTransformSteps } from './transforms.js';
+import { datasetOrder, validateProject } from './project.js';
 
 let nextId = 1;
 let nextPageId = 1;
@@ -23,6 +24,8 @@ export const state = {
   sortDir: 'asc',
   page: 1,
   pageSize: 50,
+  transformPage: 1,
+  transformPageSize: 50,
   report: {
     pages: [initialPage],
     activePageId: initialPage.id,
@@ -57,28 +60,29 @@ export function getSelectedWidget() {
   return pg.widgets.find(w => w.id === state.report.selectedWidgetId) || null;
 }
 
-export function applyPipeline(dataset) {
+export function applyPipeline(dataset, datasets = state.datasets) {
   const result = executeTransformSteps(
     dataset.baseColumns,
     dataset.baseRows,
     dataset.steps,
-    state.datasets,
+    datasets,
     dataset.id
   );
   dataset.columns = result.columns;
   dataset.rows = result.rows;
   dataset.stepMeta = result.stepMeta;
   dataset.profile = profileDataset(dataset.columns, dataset.rows, dataset.typeOverrides);
-  if (state.activeDatasetId === dataset.id && state.selectedColumn && !dataset.columns.includes(state.selectedColumn)) {
+  if (datasets === state.datasets && state.activeDatasetId === dataset.id && state.selectedColumn && !dataset.columns.includes(state.selectedColumn)) {
     state.selectedColumn = dataset.columns[0] || null;
   }
 }
 
 function refreshDependentJoins(changedDatasetId) {
-  for (const ds of state.datasets) {
-    if (ds.id === changedDatasetId) continue;
-    if (ds.steps.some(s => s.type === 'join' && s.rightDatasetId === changedDatasetId)) {
+  const changed = new Set([changedDatasetId]);
+  for (const ds of datasetOrder(state.datasets)) {
+    if (ds.id !== changedDatasetId && ds.steps.some(s => s.type === 'join' && s.enabled !== false && changed.has(s.rightDatasetId))) {
       applyPipeline(ds);
+      changed.add(ds.id);
     }
   }
 }
@@ -147,6 +151,11 @@ export function removeDataset(id) {
     state.selectedColumn = next ? next.columns[0] || null : null;
   }
   refreshDependentJoins(id);
+  state.page = 1;
+  state.transformPage = 1;
+  for (const [widgetId, filter] of Object.entries(state.report.crossFilters)) {
+    if (filter.datasetId === id) delete state.report.crossFilters[widgetId];
+  }
   notify();
 }
 
@@ -210,6 +219,7 @@ export function addStep(stepOrType, label) {
     : { ...stepOrType };
   step.id = `st_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
   if (step.enabled === undefined) step.enabled = true;
+  datasetOrder(state.datasets.map(dataset => dataset.id === ds.id ? { ...dataset, steps: [...dataset.steps, step] } : dataset));
   ds.steps.push(step);
   applyPipeline(ds);
   refreshDependentJoins(ds.id);
@@ -222,7 +232,11 @@ export function toggleStep(stepId) {
   if (!ds) return;
   const step = ds.steps.find(s => s.id === stepId);
   if (!step) return;
-  step.enabled = step.enabled === false;
+  const enabled = step.enabled === false;
+  datasetOrder(state.datasets.map(dataset => dataset.id === ds.id
+    ? { ...dataset, steps: dataset.steps.map(item => item.id === stepId ? { ...item, enabled } : item) }
+    : dataset));
+  step.enabled = enabled;
   applyPipeline(ds);
   refreshDependentJoins(ds.id);
   state.page = 1;
@@ -375,6 +389,7 @@ export function deleteWidget(widgetId) {
   const pg = getActiveReportPage();
   if (!pg) return;
   pg.widgets = pg.widgets.filter(w => w.id !== widgetId);
+  delete state.report.crossFilters[widgetId];
   if (state.report.selectedWidgetId === widgetId) {
     state.report.selectedWidgetId = pg.widgets[0]?.id || null;
   }
@@ -434,15 +449,17 @@ export function clearAllCrossFilters() {
 
 export function serializeProject() {
   return {
-    version: 1,
+    version: 2,
     savedAt: new Date().toISOString(),
     activeDatasetId: state.activeDatasetId,
+    view: state.view,
     datasets: state.datasets.map(d => ({
       id: d.id,
       name: d.name,
       format: d.format,
       detail: d.detail,
       headerRowIdx: d.headerRowIdx,
+      matrix: d.matrix,
       baseColumns: d.baseColumns,
       baseRows: d.baseRows,
       typeOverrides: d.typeOverrides,
@@ -452,22 +469,21 @@ export function serializeProject() {
       pages: state.report.pages,
       activePageId: state.report.activePageId,
       palette: state.report.palette,
+      selectedWidgetId: state.report.selectedWidgetId,
+      crossFilters: state.report.crossFilters,
     },
   };
 }
 
 export function loadProjectData(proj) {
-  if (!proj || !Array.isArray(proj.datasets)) {
-    throw new Error('Invalid PulseBI project file.');
-  }
-  state.datasets = [];
-  for (const raw of proj.datasets) {
+  const project = validateProject(proj);
+  const datasets = project.datasets.map(raw => {
     const ds = {
-      id: raw.id || `ds_${nextId++}`,
+      id: raw.id,
       name: raw.name || 'Dataset',
       format: raw.format || 'CSV',
       detail: raw.detail || '',
-      matrix: null,
+      matrix: raw.matrix || null,
       headerRowIdx: raw.headerRowIdx ?? 0,
       baseColumns: [...(raw.baseColumns || [])],
       baseRows: (raw.baseRows || []).map(r => ({ ...r })),
@@ -478,29 +494,41 @@ export function loadProjectData(proj) {
       rows: [],
       profile: null,
     };
-    const numId = Number(String(ds.id).replace(/\D+/g, ''));
-    if (Number.isFinite(numId) && numId >= nextId) nextId = numId + 1;
-    applyPipeline(ds);
-    state.datasets.push(ds);
-  }
+    return ds;
+  });
+  for (const dataset of datasetOrder(datasets)) applyPipeline(dataset, datasets);
+  const maxId = (items, prefix) => Math.max(0, ...items.map(item => {
+    const match = item.id.match(new RegExp(`^${prefix}_(\\d+)$`));
+    return match ? Number(match[1]) : 0;
+  }));
+  const pages = project.report?.pages?.length ? project.report.pages : [{ id: 'pg_1', name: 'Page 1', widgets: [] }];
+  const widgets = pages.flatMap(page => page.widgets);
+  nextId = maxId(datasets, 'ds') + 1;
+  nextPageId = maxId(pages, 'pg') + 1;
+  nextWidgetId = maxId(widgets, 'w') + 1;
+  state.datasets = datasets;
 
-  state.activeDatasetId = state.datasets.some(d => d.id === proj.activeDatasetId)
-    ? proj.activeDatasetId
+  state.activeDatasetId = state.datasets.some(d => d.id === project.activeDatasetId)
+    ? project.activeDatasetId
     : (state.datasets[0]?.id || null);
   const active = getActiveDataset();
   state.selectedColumn = active?.columns[0] || null;
   state.sortCol = null;
   state.searchQuery = '';
   state.page = 1;
-
-  if (proj.report?.pages?.length) {
-    state.report.pages = proj.report.pages;
-    state.report.activePageId = proj.report.activePageId || proj.report.pages[0].id;
-    state.report.selectedWidgetId = state.report.pages[0].widgets?.[0]?.id || null;
-    state.report.palette = proj.report.palette || 'gold';
-  }
-  state.report.crossFilters = {};
-  state.view = state.datasets.length ? 'report' : 'data';
+  state.transformPage = 1;
+  const activePage = pages.find(page => page.id === project.report?.activePageId) || pages[0];
+  state.report = {
+    pages,
+    activePageId: activePage.id,
+    selectedWidgetId: activePage.widgets.find(widget => widget.id === project.report?.selectedWidgetId)?.id || activePage.widgets[0]?.id || null,
+    palette: ['gold', 'ocean', 'emerald', 'sunset', 'mono'].includes(project.report?.palette) ? project.report.palette : 'gold',
+    crossFilters: Object.fromEntries(Object.entries(project.report?.crossFilters || {}).filter(([widgetId, filter]) =>
+      widgets.some(widget => widget.id === widgetId) && filter && Array.isArray(filter.values) &&
+      datasets.some(dataset => dataset.id === filter.datasetId && dataset.columns.includes(filter.col))
+    )),
+  };
+  state.view = state.datasets.length && ['data', 'transform', 'report'].includes(project.view) ? project.view : state.datasets.length ? 'report' : 'data';
   notify();
 }
 
@@ -508,6 +536,7 @@ export function autoDraftReport() {
   const ds = getActiveDataset();
   const pg = getActiveReportPage();
   if (!ds || !pg) return;
+  for (const widget of pg.widgets) delete state.report.crossFilters[widget.id];
   pg.widgets = [];
   const prof = ds.profile.columns;
   const nums = ds.columns.filter(c => isNumericType(prof[c]?.type) && !/id$/i.test(c));
@@ -553,6 +582,7 @@ export function autoDraftReport() {
 export function clearReportPage() {
   const pg = getActiveReportPage();
   if (!pg) return;
+  for (const widget of pg.widgets) delete state.report.crossFilters[widget.id];
   pg.widgets = [];
   state.report.selectedWidgetId = null;
   notify();
@@ -585,6 +615,8 @@ export function renameReportPage(pageId, newName) {
 
 export function deleteReportPage(pageId) {
   if (state.report.pages.length <= 1) return;
+  const removed = state.report.pages.find(page => page.id === pageId);
+  for (const widget of removed?.widgets || []) delete state.report.crossFilters[widget.id];
   state.report.pages = state.report.pages.filter(p => p.id !== pageId);
   if (state.report.activePageId === pageId) {
     state.report.activePageId = state.report.pages[0].id;
